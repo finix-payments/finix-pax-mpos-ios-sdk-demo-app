@@ -1,0 +1,94 @@
+name: Mirror to Public Repo
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      commit_message:
+        description: 'Commit message for the public repo (optional - uses source commit message if empty)'
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout demo app repo
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 1
+
+      - name: Generate GitHub App Token
+        uses: actions/create-github-app-token@v2
+        id: app-token
+        with:
+          app-id: ${{ vars.MOBILE_SDK_BOT_APP_ID }}
+          private-key: ${{ secrets.MOBILE_SDK_BOT_PRIVATE_KEY }}
+          owner: finix-payments
+          repositories: finix-pax-mpos-ios-sdk-demo
+
+      - name: Prepare mirror content
+        run: |
+          mkdir -p mirror-content
+
+          # Copy all source files
+          cp -r PaxMposSDKDemo mirror-content/ 2>/dev/null || true
+          cp -r PaxMposSDKDemo.xcodeproj mirror-content/ 2>/dev/null || true
+          cp -r *.xcodeproj mirror-content/ 2>/dev/null || true
+
+          # Copy README if exists
+          if [ -f README.md ]; then
+            cp README.md mirror-content/
+          fi
+
+          # Copy other root-level files that should be public
+          cp -r .gitignore mirror-content/ 2>/dev/null || true
+          cp -r LICENSE mirror-content/ 2>/dev/null || true
+
+          # Remove files that should not be in public repo
+          rm -rf mirror-content/.github
+          rm -rf mirror-content/.git
+          rm -f mirror-content/.env* mirror-content/*.pem mirror-content/*.key
+          rm -f mirror-content/CODEOWNERS
+          rm -rf mirror-content/*/xcuserdata
+          rm -rf mirror-content/*.xcodeproj/xcuserdata
+
+          echo "=== Files to be mirrored ==="
+          find mirror-content -type f | sort
+
+      - name: Get commit message
+        id: commit-msg
+        run: |
+          if [ -n "${{ inputs.commit_message }}" ]; then
+            echo "message=${{ inputs.commit_message }}" >> $GITHUB_OUTPUT
+          else
+            # Use the source commit message
+            MSG=$(git log -1 --pretty=%B | head -1)
+            echo "message=$MSG" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Push to public mirror repo
+        env:
+          GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
+          COMMIT_MESSAGE: ${{ steps.commit-msg.outputs.message }}
+        run: |
+          cd mirror-content
+
+          # Initialize fresh repo with main as default branch
+          git init -b main
+          git config user.name "finix-mobile-sdk-bot[bot]"
+          git config user.email "finix-mobile-sdk-bot[bot]@users.noreply.github.com"
+
+          git add -A
+          git commit -m "$COMMIT_MESSAGE"
+
+          # Force push to public repo
+          git push --force "https://x-access-token:${GITHUB_TOKEN}@github.com/finix-payments/finix-pax-mpos-ios-sdk-demo.git" main
+
+          echo "=== Mirror complete ==="
+          echo "Public repo updated: https://github.com/finix-payments/finix-pax-mpos-ios-sdk-demo"
